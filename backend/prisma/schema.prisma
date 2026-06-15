@@ -1,0 +1,1393 @@
+// =============================================================================
+// CS2 SERVER PLATFORM — PRODUCTION DATABASE SCHEMA
+// Prisma 7 · PostgreSQL
+// -----------------------------------------------------------------------------
+// Design notes:
+//  - UUID primary keys everywhere (safe to expose over the public API).
+//  - snake_case table & column names via @@map / @map for SQL ergonomics,
+//    PascalCase/camelCase in the Prisma/TypeScript layer.
+//  - Soft-delete-friendly timestamps (createdAt / updatedAt) on all entities.
+//  - Every foreign key is indexed; common query paths get composite indexes.
+//  - Monetary / stat values use Decimal or BigInt to avoid float drift.
+//  - onDelete strategies chosen per relation (Cascade for owned children,
+//    SetNull for optional references, Restrict for catalog references).
+// =============================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = []
+}
+
+datasource db {
+  provider = "postgresql"
+  // Connection URL is configured in prisma.config.ts (Prisma 7) and passed to
+  // PrismaClient via a driver adapter at runtime. See prisma.config.ts / PrismaService.
+}
+
+// =============================================================================
+// ENUMS
+// =============================================================================
+
+enum UserStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  BANNED
+  DELETED
+}
+
+enum AuthProvider {
+  LOCAL
+  STEAM
+  DISCORD
+}
+
+enum Team {
+  T
+  CT
+  SPECTATOR
+}
+
+enum MatchResult {
+  WIN
+  LOSS
+  DRAW
+  ABANDONED
+}
+
+enum MatchMode {
+  COMPETITIVE
+  WINGMAN
+  CASUAL
+  DEATHMATCH
+  RETAKE
+  SCRIMMAGE
+  ARMS_RACE
+}
+
+enum RoundEndReason {
+  BOMB_DEFUSED
+  BOMB_EXPLODED
+  CT_ELIMINATED
+  T_ELIMINATED
+  TIME_EXPIRED
+  HOSTAGE_RESCUED
+  SURRENDER
+}
+
+enum ClanRole {
+  OWNER
+  CO_LEADER
+  OFFICER
+  MEMBER
+  RECRUIT
+}
+
+enum ClanMemberStatus {
+  ACTIVE
+  INVITED
+  REQUESTED
+  LEFT
+  KICKED
+}
+
+enum TransactionType {
+  CREDIT
+  DEBIT
+  PURCHASE
+  REWARD
+  REFUND
+  TRANSFER_IN
+  TRANSFER_OUT
+  MARKET_SALE
+  MARKET_BUY
+  ADMIN_ADJUST
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REVERSED
+}
+
+enum ItemRarity {
+  CONSUMER
+  INDUSTRIAL
+  MIL_SPEC
+  RESTRICTED
+  CLASSIFIED
+  COVERT
+  CONTRABAND
+  EXTRAORDINARY
+}
+
+enum ItemCategory {
+  KNIFE
+  GLOVES
+  RIFLE
+  PISTOL
+  SMG
+  SNIPER
+  SHOTGUN
+  MACHINEGUN
+  STICKER
+  AGENT
+  MUSIC_KIT
+  GRAFFITI
+  PATCH
+  CASE
+  KEY
+  COIN
+  BADGE
+  OTHER
+}
+
+enum ItemQuality {
+  FACTORY_NEW
+  MINIMAL_WEAR
+  FIELD_TESTED
+  WELL_WORN
+  BATTLE_SCARRED
+  NOT_PAINTED
+}
+
+enum MarketListingStatus {
+  ACTIVE
+  SOLD
+  CANCELLED
+  EXPIRED
+  PENDING
+}
+
+enum PurchaseStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  COINS
+  CREDIT_CARD
+  PAYPAL
+  CRYPTO
+  STEAM_WALLET
+  GIFT
+}
+
+enum VipTier {
+  BRONZE
+  SILVER
+  GOLD
+  PLATINUM
+  DIAMOND
+}
+
+enum VipStatus {
+  ACTIVE
+  EXPIRED
+  CANCELLED
+  PENDING
+}
+
+enum AchievementCategory {
+  COMBAT
+  OBJECTIVE
+  PROGRESSION
+  SOCIAL
+  ECONOMY
+  COLLECTION
+  SPECIAL
+}
+
+enum RewardType {
+  COIN
+  ITEM
+  XP
+  VIP
+  CASE
+  BADGE
+  BATTLE_PASS_XP
+}
+
+enum MissionType {
+  DAILY
+  WEEKLY
+  SEASONAL
+  EVENT
+  ACHIEVEMENT
+}
+
+enum ProgressStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+  CLAIMED
+  EXPIRED
+}
+
+enum ContentStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+  HIDDEN
+}
+
+enum CommentableType {
+  NEWS
+  GALLERY
+  EVENT
+  FORUM_POST
+}
+
+enum ReportStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  REJECTED
+  ESCALATED
+}
+
+enum ReportReason {
+  CHEATING
+  TOXICITY
+  GRIEFING
+  SPAM
+  INAPPROPRIATE_CONTENT
+  IMPERSONATION
+  EXPLOIT_ABUSE
+  OTHER
+}
+
+enum BanType {
+  GAME
+  CHAT
+  FORUM
+  MARKET
+  FULL
+}
+
+enum BanStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+  PERMANENT
+}
+
+enum NotificationType {
+  SYSTEM
+  FRIEND_REQUEST
+  CLAN_INVITE
+  MATCH_RESULT
+  REWARD
+  PURCHASE
+  REPORT_UPDATE
+  BAN
+  MARKET
+  ACHIEVEMENT
+  BATTLE_PASS
+  EVENT
+}
+
+enum ServerState {
+  ONLINE
+  OFFLINE
+  MAINTENANCE
+  FULL
+  RESTARTING
+}
+
+enum EventStatus {
+  SCHEDULED
+  ONGOING
+  COMPLETED
+  CANCELLED
+  POSTPONED
+}
+
+enum AiAnalysisType {
+  ANTICHEAT
+  MATCH_REVIEW
+  BEHAVIOR
+  PERFORMANCE
+  TOXICITY_DETECTION
+  HIGHLIGHT
+}
+
+enum AiAnalysisStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+// =============================================================================
+// IDENTITY & ACCESS (RBAC)
+// =============================================================================
+
+model User {
+  id                     String       @id @default(uuid()) @db.Uuid
+  username               String       @unique @db.VarChar(32)
+  email                  String       @unique @db.VarChar(255)
+  passwordHash           String?      @map("password_hash") @db.VarChar(255)
+  displayName            String?      @map("display_name") @db.VarChar(64)
+  avatarUrl              String?      @map("avatar_url") @db.VarChar(512)
+  status                 UserStatus   @default(PENDING)
+  authProvider           AuthProvider @default(LOCAL) @map("auth_provider")
+  emailVerified          Boolean      @default(false) @map("email_verified")
+  twoFactorEnabled       Boolean      @default(false) @map("two_factor_enabled")
+  twoFactorSecret        String?      @map("two_factor_secret") @db.VarChar(255) // TOTP base32 secret (encrypted at rest in prod)
+  twoFactorRecoveryCodes String[]     @default([]) @map("two_factor_recovery_codes") // hashed single-use recovery codes
+  lastLoginAt            DateTime?    @map("last_login_at")
+  lastLoginIp            String?      @map("last_login_ip") @db.VarChar(45)
+  createdAt              DateTime     @default(now()) @map("created_at")
+  updatedAt              DateTime     @updatedAt @map("updated_at")
+  deletedAt              DateTime?    @map("deleted_at")
+
+  // Relations
+  roles           UserRole[]
+  steamAccount    SteamAccount?
+  discordAccount  DiscordAccount?
+  player          Player?
+  wallet          Coin?
+  transactions    Transaction[]
+  inventory       Inventory[]
+  marketListings  Market[]        @relation("MarketSeller")
+  marketBuys      Market[]        @relation("MarketBuyer")
+  purchases       Purchase[]
+  vip             Vip?
+  news            News[]          @relation("NewsAuthor")
+  comments        Comment[]
+  forumTopics     ForumTopic[]
+  forumPosts      ForumPost[]
+  galleryItems    Gallery[]
+  notifications   Notification[]
+  reportsMade     Report[]        @relation("Reporter")
+  reportsAgainst  Report[]        @relation("ReportedUser")
+  bansReceived    Ban[]           @relation("BannedUser")
+  bansIssued      Ban[]           @relation("BanIssuer")
+  eventsOrganized Event[]         @relation("EventOrganizer")
+  sessions        Session[]
+
+  @@index([status])
+  @@index([authProvider])
+  @@index([createdAt])
+  @@map("users")
+}
+
+/// Active authentication sessions. One row per device/login; stores the hashed
+/// refresh token for rotation + reuse detection (refresh token & session mgmt).
+model Session {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @map("user_id") @db.Uuid
+  refreshTokenHash String    @map("refresh_token_hash") @db.VarChar(255) // bcrypt/sha256 of the refresh token
+  userAgent        String?   @map("user_agent") @db.VarChar(512)
+  ipAddress        String?   @map("ip_address") @db.VarChar(45)
+  rememberMe       Boolean   @default(false) @map("remember_me")
+  expiresAt        DateTime  @map("expires_at")
+  lastUsedAt       DateTime  @default(now()) @map("last_used_at")
+  revokedAt        DateTime? @map("revoked_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+  @@map("sessions")
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(32) // e.g. ADMIN, MODERATOR, VIP, USER
+  description String?  @db.VarChar(255)
+  priority    Int      @default(0) // higher = more authority
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  users       UserRole[]
+  permissions RolePermission[]
+
+  @@index([priority])
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique @db.VarChar(64) // e.g. "user.ban", "market.manage"
+  description String?  @db.VarChar(255)
+  resource    String   @db.VarChar(48) // e.g. "user", "market"
+  action      String   @db.VarChar(48) // e.g. "create", "read", "update", "delete"
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  roles RolePermission[]
+
+  @@unique([resource, action])
+  @@index([resource])
+  @@map("permissions")
+}
+
+model UserRole {
+  userId     String   @map("user_id") @db.Uuid
+  roleId     String   @map("role_id") @db.Uuid
+  assignedAt DateTime @default(now()) @map("assigned_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  grantedAt    DateTime @default(now()) @map("granted_at")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+// =============================================================================
+// LINKED ACCOUNTS
+// =============================================================================
+
+model SteamAccount {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @unique @map("user_id") @db.Uuid
+  steamId64   String   @unique @map("steam_id_64") @db.VarChar(20) // SteamID64
+  steamId     String?  @map("steam_id") @db.VarChar(32) // legacy STEAM_X:Y:Z
+  profileUrl  String?  @map("profile_url") @db.VarChar(512)
+  personaName String?  @map("persona_name") @db.VarChar(64)
+  avatarHash  String?  @map("avatar_hash") @db.VarChar(64)
+  countryCode String?  @map("country_code") @db.VarChar(2)
+  vacBanned   Boolean  @default(false) @map("vac_banned")
+  tradeBanned Boolean  @default(false) @map("trade_banned")
+  linkedAt    DateTime @default(now()) @map("linked_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([steamId64])
+  @@map("steam_accounts")
+}
+
+model DiscordAccount {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @unique @map("user_id") @db.Uuid
+  discordId     String   @unique @map("discord_id") @db.VarChar(20)
+  username      String   @db.VarChar(64)
+  discriminator String?  @db.VarChar(8)
+  globalName    String?  @map("global_name") @db.VarChar(64)
+  avatarHash    String?  @map("avatar_hash") @db.VarChar(64)
+  accessToken   String?  @map("access_token") @db.VarChar(512)
+  refreshToken  String?  @map("refresh_token") @db.VarChar(512)
+  isMember      Boolean  @default(false) @map("is_member") // member of the community guild
+  linkedAt      DateTime @default(now()) @map("linked_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([discordId])
+  @@map("discord_accounts")
+}
+
+// =============================================================================
+// PLAYER PROFILE, STATS & MATCHES
+// =============================================================================
+
+model Player {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @unique @map("user_id") @db.Uuid
+  nickname   String    @unique @db.VarChar(48)
+  level      Int       @default(1)
+  experience BigInt    @default(0)
+  rankTier   String?   @map("rank_tier") @db.VarChar(32) // e.g. "Silver IV", "Global Elite"
+  rankPoints Int       @default(0) @map("rank_points")
+  region     String?   @db.VarChar(32)
+  country    String?   @db.VarChar(2)
+  bio        String?   @db.VarChar(512)
+  isOnline   Boolean   @default(false) @map("is_online")
+  lastSeenAt DateTime? @map("last_seen_at")
+  clanId     String?   @map("clan_id") @db.Uuid
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  user                User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clan                Clan?                @relation(fields: [clanId], references: [id], onDelete: SetNull)
+  statistics          Statistic?
+  matchParticipations MatchPlayer[]
+  roundEvents         Round[]              @relation("RoundMvp")
+  clanMembership      ClanMember?
+  achievements        PlayerAchievement[]
+  missionProgress     MissionProgress[]
+  battlePassProgress  BattlePassProgress[]
+  caseOpenings        CaseReward[]         @relation("CaseRewardWinner")
+  bans                Ban[]                @relation("BannedPlayer")
+  aiAnalyses          AiAnalysis[]
+
+  @@index([clanId])
+  @@index([level])
+  @@index([rankPoints])
+  @@index([isOnline])
+  @@map("players")
+}
+
+model Statistic {
+  id              String   @id @default(uuid()) @db.Uuid
+  playerId        String   @unique @map("player_id") @db.Uuid
+  kills           BigInt   @default(0)
+  deaths          BigInt   @default(0)
+  assists         BigInt   @default(0)
+  headshots       BigInt   @default(0)
+  shotsFired      BigInt   @default(0) @map("shots_fired")
+  shotsHit        BigInt   @default(0) @map("shots_hit")
+  damageDealt     BigInt   @default(0) @map("damage_dealt")
+  mvps            Int      @default(0)
+  roundsPlayed    BigInt   @default(0) @map("rounds_played")
+  roundsWon       BigInt   @default(0) @map("rounds_won")
+  matchesPlayed   Int      @default(0) @map("matches_played")
+  matchesWon      Int      @default(0) @map("matches_won")
+  bombsPlanted    Int      @default(0) @map("bombs_planted")
+  bombsDefused    Int      @default(0) @map("bombs_defused")
+  hostagesRescued Int      @default(0) @map("hostages_rescued")
+  clutchesWon     Int      @default(0) @map("clutches_won")
+  knifeKills      Int      @default(0) @map("knife_kills")
+  noScopeKills    Int      @default(0) @map("no_scope_kills")
+  playTimeSeconds BigInt   @default(0) @map("play_time_seconds")
+  kdRatio         Decimal  @default(0) @map("kd_ratio") @db.Decimal(6, 3)
+  headshotPct     Decimal  @default(0) @map("headshot_pct") @db.Decimal(5, 2)
+  accuracyPct     Decimal  @default(0) @map("accuracy_pct") @db.Decimal(5, 2)
+  winRatePct      Decimal  @default(0) @map("win_rate_pct") @db.Decimal(5, 2)
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([kills])
+  @@index([kdRatio])
+  @@map("statistics")
+}
+
+model MatchHistory {
+  id          String    @id @default(uuid()) @db.Uuid
+  matchCode   String    @unique @map("match_code") @db.VarChar(64) // server-side match GUID
+  mode        MatchMode @default(COMPETITIVE)
+  mapName     String    @map("map_name") @db.VarChar(48)
+  serverId    String?   @map("server_id") @db.Uuid
+  scoreTeamA  Int       @default(0) @map("score_team_a")
+  scoreTeamB  Int       @default(0) @map("score_team_b")
+  winningTeam Team?     @map("winning_team")
+  totalRounds Int       @default(0) @map("total_rounds")
+  durationSec Int       @default(0) @map("duration_sec")
+  startedAt   DateTime  @map("started_at")
+  endedAt     DateTime? @map("ended_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  server     ServerStatus? @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  rounds     Round[]
+  players    MatchPlayer[]
+  aiAnalyses AiAnalysis[]
+
+  @@index([mode])
+  @@index([mapName])
+  @@index([startedAt])
+  @@index([serverId])
+  @@map("match_history")
+}
+
+// Per-player participation in a match (supporting join with per-match stats).
+model MatchPlayer {
+  id        String      @id @default(uuid()) @db.Uuid
+  matchId   String      @map("match_id") @db.Uuid
+  playerId  String      @map("player_id") @db.Uuid
+  team      Team
+  result    MatchResult
+  kills     Int         @default(0)
+  deaths    Int         @default(0)
+  assists   Int         @default(0)
+  headshots Int         @default(0)
+  mvps      Int         @default(0)
+  score     Int         @default(0)
+  damage    Int         @default(0)
+  mmrChange Int         @default(0) @map("mmr_change")
+  createdAt DateTime    @default(now()) @map("created_at")
+
+  match  MatchHistory @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  player Player       @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, playerId])
+  @@index([playerId])
+  @@index([team])
+  @@map("match_players")
+}
+
+model Round {
+  id          String         @id @default(uuid()) @db.Uuid
+  matchId     String         @map("match_id") @db.Uuid
+  roundNumber Int            @map("round_number")
+  winningTeam Team
+  endReason   RoundEndReason @map("end_reason")
+  durationSec Int            @default(0) @map("duration_sec")
+  bombPlanted Boolean        @default(false) @map("bomb_planted")
+  mvpPlayerId String?        @map("mvp_player_id") @db.Uuid
+  scoreTeamA  Int            @default(0) @map("score_team_a")
+  scoreTeamB  Int            @default(0) @map("score_team_b")
+  createdAt   DateTime       @default(now()) @map("created_at")
+
+  match     MatchHistory @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  mvpPlayer Player?      @relation("RoundMvp", fields: [mvpPlayerId], references: [id], onDelete: SetNull)
+
+  @@unique([matchId, roundNumber])
+  @@index([mvpPlayerId])
+  @@map("rounds")
+}
+
+// =============================================================================
+// CLANS
+// =============================================================================
+
+model Clan {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(48)
+  tag         String   @unique @db.VarChar(8) // e.g. [CS2]
+  description String?  @db.VarChar(1024)
+  logoUrl     String?  @map("logo_url") @db.VarChar(512)
+  bannerUrl   String?  @map("banner_url") @db.VarChar(512)
+  ownerId     String?  @map("owner_id") @db.Uuid
+  level       Int      @default(1)
+  experience  BigInt   @default(0)
+  coins       BigInt   @default(0) // clan treasury
+  maxMembers  Int      @default(50) @map("max_members")
+  isPublic    Boolean  @default(true) @map("is_public")
+  isVerified  Boolean  @default(false) @map("is_verified")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  members ClanMember[]
+  players Player[]
+
+  @@index([ownerId])
+  @@index([level])
+  @@map("clans")
+}
+
+model ClanMember {
+  id               String           @id @default(uuid()) @db.Uuid
+  clanId           String           @map("clan_id") @db.Uuid
+  playerId         String           @unique @map("player_id") @db.Uuid
+  role             ClanRole         @default(MEMBER)
+  status           ClanMemberStatus @default(ACTIVE)
+  contributedCoins BigInt           @default(0) @map("contributed_coins")
+  joinedAt         DateTime         @default(now()) @map("joined_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  clan   Clan   @relation(fields: [clanId], references: [id], onDelete: Cascade)
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([clanId, playerId])
+  @@index([clanId])
+  @@index([role])
+  @@map("clan_members")
+}
+
+// =============================================================================
+// ECONOMY: WALLET, TRANSACTIONS, ITEMS, INVENTORY, MARKET, PURCHASES
+// =============================================================================
+
+model Coin {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @unique @map("user_id") @db.Uuid
+  balance        BigInt   @default(0) // spendable soft currency
+  lockedBalance  BigInt   @default(0) @map("locked_balance") // escrowed in market listings
+  lifetimeEarned BigInt   @default(0) @map("lifetime_earned")
+  lifetimeSpent  BigInt   @default(0) @map("lifetime_spent")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+
+  @@map("coins")
+}
+
+model Transaction {
+  id            String            @id @default(uuid()) @db.Uuid
+  walletId      String            @map("wallet_id") @db.Uuid
+  userId        String            @map("user_id") @db.Uuid
+  type          TransactionType
+  status        TransactionStatus @default(COMPLETED)
+  amount        BigInt // signed: positive=credit, negative=debit
+  balanceBefore BigInt            @map("balance_before")
+  balanceAfter  BigInt            @map("balance_after")
+  referenceType String?           @map("reference_type") @db.VarChar(48) // e.g. "purchase","market","reward"
+  referenceId   String?           @map("reference_id") @db.Uuid
+  description   String?           @db.VarChar(255)
+  createdAt     DateTime          @default(now()) @map("created_at")
+
+  wallet Coin @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([walletId])
+  @@index([userId])
+  @@index([type])
+  @@index([createdAt])
+  @@index([referenceType, referenceId])
+  @@map("transactions")
+}
+
+model Item {
+  id           String       @id @default(uuid()) @db.Uuid
+  slug         String       @unique @db.VarChar(96)
+  name         String       @db.VarChar(96)
+  description  String?      @db.VarChar(1024)
+  category     ItemCategory
+  rarity       ItemRarity   @default(CONSUMER)
+  quality      ItemQuality  @default(NOT_PAINTED)
+  imageUrl     String?      @map("image_url") @db.VarChar(512)
+  weaponType   String?      @map("weapon_type") @db.VarChar(48)
+  skinName     String?      @map("skin_name") @db.VarChar(96)
+  basePrice    BigInt       @default(0) @map("base_price") // in coins
+  isTradable   Boolean      @default(true) @map("is_tradable")
+  isMarketable Boolean      @default(true) @map("is_marketable")
+  isStattrak   Boolean      @default(false) @map("is_stattrak")
+  isActive     Boolean      @default(true) @map("is_active")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  inventory      Inventory[]
+  marketListings Market[]
+  purchases      Purchase[]
+  caseRewards    CaseReward[]
+
+  @@index([category])
+  @@index([rarity])
+  @@index([isActive])
+  @@map("items")
+}
+
+model Inventory {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  itemId      String   @map("item_id") @db.Uuid
+  quantity    Int      @default(1)
+  isEquipped  Boolean  @default(false) @map("is_equipped")
+  isLocked    Boolean  @default(false) @map("is_locked") // listed on market / trade locked
+  floatValue  Decimal? @map("float_value") @db.Decimal(8, 6) // wear value 0..1
+  acquiredVia String?  @map("acquired_via") @db.VarChar(32) // purchase, case, reward, trade
+  acquiredAt  DateTime @default(now()) @map("acquired_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item Item @relation(fields: [itemId], references: [id], onDelete: Restrict)
+
+  marketListing Market?
+
+  @@index([userId])
+  @@index([itemId])
+  @@index([userId, isEquipped])
+  @@map("inventory")
+}
+
+model Market {
+  id          String              @id @default(uuid()) @db.Uuid
+  sellerId    String              @map("seller_id") @db.Uuid
+  buyerId     String?             @map("buyer_id") @db.Uuid
+  itemId      String              @map("item_id") @db.Uuid
+  inventoryId String?             @unique @map("inventory_id") @db.Uuid
+  price       BigInt // listing price in coins
+  feePct      Decimal             @default(5) @map("fee_pct") @db.Decimal(5, 2)
+  status      MarketListingStatus @default(ACTIVE)
+  listedAt    DateTime            @default(now()) @map("listed_at")
+  soldAt      DateTime?           @map("sold_at")
+  expiresAt   DateTime?           @map("expires_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
+
+  seller    User       @relation("MarketSeller", fields: [sellerId], references: [id], onDelete: Cascade)
+  buyer     User?      @relation("MarketBuyer", fields: [buyerId], references: [id], onDelete: SetNull)
+  item      Item       @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  inventory Inventory? @relation(fields: [inventoryId], references: [id], onDelete: SetNull)
+
+  @@index([sellerId])
+  @@index([buyerId])
+  @@index([itemId])
+  @@index([status])
+  @@index([status, price])
+  @@map("market")
+}
+
+model Purchase {
+  id            String         @id @default(uuid()) @db.Uuid
+  userId        String         @map("user_id") @db.Uuid
+  itemId        String?        @map("item_id") @db.Uuid
+  productType   String         @map("product_type") @db.VarChar(32) // item, vip, case, coins, battlepass
+  quantity      Int            @default(1)
+  unitPrice     BigInt         @map("unit_price")
+  totalPrice    BigInt         @map("total_price")
+  currency      String         @default("COINS") @db.VarChar(16)
+  paymentMethod PaymentMethod  @default(COINS) @map("payment_method")
+  status        PurchaseStatus @default(PENDING)
+  externalRef   String?        @map("external_ref") @db.VarChar(128) // gateway transaction id
+  createdAt     DateTime       @default(now()) @map("created_at")
+  completedAt   DateTime?      @map("completed_at")
+
+  user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item Item? @relation(fields: [itemId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([status])
+  @@index([productType])
+  @@index([createdAt])
+  @@map("purchases")
+}
+
+// =============================================================================
+// VIP
+// =============================================================================
+
+model Vip {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @unique @map("user_id") @db.Uuid
+  tier        VipTier   @default(BRONZE)
+  status      VipStatus @default(ACTIVE)
+  autoRenew   Boolean   @default(false) @map("auto_renew")
+  startedAt   DateTime  @default(now()) @map("started_at")
+  expiresAt   DateTime  @map("expires_at")
+  cancelledAt DateTime? @map("cancelled_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tier])
+  @@index([status])
+  @@index([expiresAt])
+  @@map("vip")
+}
+
+// =============================================================================
+// ACHIEVEMENTS
+// =============================================================================
+
+model Achievement {
+  id          String              @id @default(uuid()) @db.Uuid
+  slug        String              @unique @db.VarChar(64)
+  name        String              @db.VarChar(96)
+  description String              @db.VarChar(512)
+  category    AchievementCategory
+  iconUrl     String?             @map("icon_url") @db.VarChar(512)
+  points      Int                 @default(0) // gamerscore-like value
+  targetValue Int                 @default(1) @map("target_value")
+  rewardType  RewardType?         @map("reward_type")
+  rewardValue BigInt?             @map("reward_value")
+  isSecret    Boolean             @default(false) @map("is_secret")
+  isActive    Boolean             @default(true) @map("is_active")
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
+
+  players PlayerAchievement[]
+
+  @@index([category])
+  @@index([isActive])
+  @@map("achievements")
+}
+
+model PlayerAchievement {
+  id            String         @id @default(uuid()) @db.Uuid
+  playerId      String         @map("player_id") @db.Uuid
+  achievementId String         @map("achievement_id") @db.Uuid
+  status        ProgressStatus @default(IN_PROGRESS)
+  progress      Int            @default(0)
+  unlockedAt    DateTime?      @map("unlocked_at")
+  claimedAt     DateTime?      @map("claimed_at")
+  createdAt     DateTime       @default(now()) @map("created_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
+
+  player      Player      @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  achievement Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@unique([playerId, achievementId])
+  @@index([achievementId])
+  @@index([status])
+  @@map("player_achievements")
+}
+
+// =============================================================================
+// BATTLE PASS
+// =============================================================================
+
+model BattlePass {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @db.VarChar(96)
+  season      Int      @unique
+  description String?  @db.VarChar(1024)
+  bannerUrl   String?  @map("banner_url") @db.VarChar(512)
+  priceCoins  BigInt   @default(0) @map("price_coins") // premium track price
+  maxLevel    Int      @default(100) @map("max_level")
+  xpPerLevel  Int      @default(1000) @map("xp_per_level")
+  isActive    Boolean  @default(false) @map("is_active")
+  startsAt    DateTime @map("starts_at")
+  endsAt      DateTime @map("ends_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  levels   BattlePassLevel[]
+  progress BattlePassProgress[]
+
+  @@index([isActive])
+  @@index([startsAt, endsAt])
+  @@map("battle_pass")
+}
+
+model BattlePassLevel {
+  id           String   @id @default(uuid()) @db.Uuid
+  battlePassId String   @map("battle_pass_id") @db.Uuid
+  level        Int
+  xpRequired   Int      @map("xp_required")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  battlePass BattlePass         @relation(fields: [battlePassId], references: [id], onDelete: Cascade)
+  rewards    BattlePassReward[]
+
+  @@unique([battlePassId, level])
+  @@index([battlePassId])
+  @@map("battle_pass_levels")
+}
+
+model BattlePassReward {
+  id          String     @id @default(uuid()) @db.Uuid
+  levelId     String     @map("level_id") @db.Uuid
+  isPremium   Boolean    @default(false) @map("is_premium") // premium vs free track
+  rewardType  RewardType
+  rewardValue BigInt     @default(0) @map("reward_value")
+  itemId      String?    @map("item_id") @db.Uuid
+  quantity    Int        @default(1)
+  createdAt   DateTime   @default(now()) @map("created_at")
+
+  level BattlePassLevel @relation(fields: [levelId], references: [id], onDelete: Cascade)
+
+  @@index([levelId])
+  @@index([isPremium])
+  @@map("battle_pass_rewards")
+}
+
+model BattlePassProgress {
+  id            String    @id @default(uuid()) @db.Uuid
+  battlePassId  String    @map("battle_pass_id") @db.Uuid
+  playerId      String    @map("player_id") @db.Uuid
+  currentLevel  Int       @default(0) @map("current_level")
+  currentXp     Int       @default(0) @map("current_xp")
+  isPremium     Boolean   @default(false) @map("is_premium")
+  claimedLevels Int[]     @default([]) @map("claimed_levels") // levels already claimed
+  purchasedAt   DateTime? @map("purchased_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  battlePass BattlePass @relation(fields: [battlePassId], references: [id], onDelete: Cascade)
+  player     Player     @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([battlePassId, playerId])
+  @@index([playerId])
+  @@map("battle_pass_progress")
+}
+
+// =============================================================================
+// MISSIONS
+// =============================================================================
+
+model Mission {
+  id           String      @id @default(uuid()) @db.Uuid
+  slug         String      @unique @db.VarChar(64)
+  name         String      @db.VarChar(96)
+  description  String      @db.VarChar(512)
+  type         MissionType @default(DAILY)
+  targetValue  Int         @default(1) @map("target_value")
+  metric       String      @db.VarChar(48) // e.g. "kills", "matches_won", "headshots"
+  rewardType   RewardType  @default(COIN) @map("reward_type")
+  rewardValue  BigInt      @default(0) @map("reward_value")
+  battlePassXp Int         @default(0) @map("battle_pass_xp")
+  isActive     Boolean     @default(true) @map("is_active")
+  startsAt     DateTime?   @map("starts_at")
+  endsAt       DateTime?   @map("ends_at")
+  createdAt    DateTime    @default(now()) @map("created_at")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+
+  progress MissionProgress[]
+
+  @@index([type])
+  @@index([isActive])
+  @@map("missions")
+}
+
+model MissionProgress {
+  id          String         @id @default(uuid()) @db.Uuid
+  missionId   String         @map("mission_id") @db.Uuid
+  playerId    String         @map("player_id") @db.Uuid
+  status      ProgressStatus @default(NOT_STARTED)
+  progress    Int            @default(0)
+  completedAt DateTime?      @map("completed_at")
+  claimedAt   DateTime?      @map("claimed_at")
+  resetAt     DateTime?      @map("reset_at") // for daily/weekly cycle tracking
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  mission Mission @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  player  Player  @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([missionId, playerId])
+  @@index([playerId])
+  @@index([status])
+  @@map("mission_progress")
+}
+
+// =============================================================================
+// CASES / LOOT
+// =============================================================================
+
+model Case {
+  id          String   @id @default(uuid()) @db.Uuid
+  slug        String   @unique @db.VarChar(64)
+  name        String   @db.VarChar(96)
+  description String?  @db.VarChar(1024)
+  imageUrl    String?  @map("image_url") @db.VarChar(512)
+  priceCoins  BigInt   @default(0) @map("price_coins")
+  keyRequired Boolean  @default(false) @map("key_required")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  rewards CaseReward[]
+
+  @@index([isActive])
+  @@map("cases")
+}
+
+model CaseReward {
+  id            String     @id @default(uuid()) @db.Uuid
+  caseId        String     @map("case_id") @db.Uuid
+  itemId        String?    @map("item_id") @db.Uuid
+  rewardType    RewardType @default(ITEM) @map("reward_type")
+  rewardValue   BigInt     @default(0) @map("reward_value")
+  rarity        ItemRarity @default(CONSUMER)
+  dropChance    Decimal    @map("drop_chance") @db.Decimal(7, 4) // probability weight (0..100)
+  isWinRecord   Boolean    @default(false) @map("is_win_record") // true rows = actual openings log
+  wonByPlayerId String?    @map("won_by_player_id") @db.Uuid
+  wonAt         DateTime?  @map("won_at")
+  createdAt     DateTime   @default(now()) @map("created_at")
+
+  case        Case    @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  item        Item?   @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  wonByPlayer Player? @relation("CaseRewardWinner", fields: [wonByPlayerId], references: [id], onDelete: SetNull)
+
+  @@index([caseId])
+  @@index([itemId])
+  @@index([wonByPlayerId])
+  @@map("case_rewards")
+}
+
+// =============================================================================
+// CONTENT: NEWS, COMMENTS, FORUM, GALLERY, EVENTS
+// =============================================================================
+
+model News {
+  id          String        @id @default(uuid()) @db.Uuid
+  slug        String        @unique @db.VarChar(160)
+  title       String        @db.VarChar(200)
+  excerpt     String?       @db.VarChar(512)
+  content     String        @db.Text
+  coverUrl    String?       @map("cover_url") @db.VarChar(512)
+  authorId    String?       @map("author_id") @db.Uuid
+  status      ContentStatus @default(DRAFT)
+  isPinned    Boolean       @default(false) @map("is_pinned")
+  viewCount   Int           @default(0) @map("view_count")
+  tags        String[]      @default([])
+  publishedAt DateTime?     @map("published_at")
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  author   User?     @relation("NewsAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  comments Comment[]
+
+  @@index([status])
+  @@index([authorId])
+  @@index([publishedAt])
+  @@map("news")
+}
+
+// Polymorphic comment (news / gallery / event / forum post) via type + targetId.
+model Comment {
+  id         String          @id @default(uuid()) @db.Uuid
+  authorId   String          @map("author_id") @db.Uuid
+  targetType CommentableType @map("target_type")
+  targetId   String          @map("target_id") @db.Uuid
+  newsId     String?         @map("news_id") @db.Uuid // concrete FK when target is news
+  parentId   String?         @map("parent_id") @db.Uuid // threaded replies
+  content    String          @db.VarChar(2048)
+  likeCount  Int             @default(0) @map("like_count")
+  isEdited   Boolean         @default(false) @map("is_edited")
+  isDeleted  Boolean         @default(false) @map("is_deleted")
+  createdAt  DateTime        @default(now()) @map("created_at")
+  updatedAt  DateTime        @updatedAt @map("updated_at")
+
+  author  User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  news    News?     @relation(fields: [newsId], references: [id], onDelete: Cascade)
+  parent  Comment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies Comment[] @relation("CommentReplies")
+
+  @@index([authorId])
+  @@index([targetType, targetId])
+  @@index([parentId])
+  @@map("comments")
+}
+
+model ForumCategory {
+  id          String   @id @default(uuid()) @db.Uuid
+  slug        String   @unique @db.VarChar(96)
+  name        String   @db.VarChar(96)
+  description String?  @db.VarChar(512)
+  iconUrl     String?  @map("icon_url") @db.VarChar(512)
+  position    Int      @default(0)
+  parentId    String?  @map("parent_id") @db.Uuid
+  isLocked    Boolean  @default(false) @map("is_locked")
+  topicCount  Int      @default(0) @map("topic_count")
+  postCount   Int      @default(0) @map("post_count")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  parent   ForumCategory?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children ForumCategory[] @relation("CategoryTree")
+  topics   ForumTopic[]
+
+  @@index([parentId])
+  @@index([position])
+  @@map("forum_categories")
+}
+
+model ForumTopic {
+  id         String    @id @default(uuid()) @db.Uuid
+  categoryId String    @map("category_id") @db.Uuid
+  authorId   String    @map("author_id") @db.Uuid
+  slug       String    @unique @db.VarChar(200)
+  title      String    @db.VarChar(200)
+  isPinned   Boolean   @default(false) @map("is_pinned")
+  isLocked   Boolean   @default(false) @map("is_locked")
+  viewCount  Int       @default(0) @map("view_count")
+  postCount  Int       @default(0) @map("post_count")
+  lastPostAt DateTime? @map("last_post_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  category ForumCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  author   User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  posts    ForumPost[]
+
+  @@index([categoryId])
+  @@index([authorId])
+  @@index([lastPostAt])
+  @@map("forum_topics")
+}
+
+model ForumPost {
+  id        String   @id @default(uuid()) @db.Uuid
+  topicId   String   @map("topic_id") @db.Uuid
+  authorId  String   @map("author_id") @db.Uuid
+  parentId  String?  @map("parent_id") @db.Uuid
+  content   String   @db.Text
+  likeCount Int      @default(0) @map("like_count")
+  isEdited  Boolean  @default(false) @map("is_edited")
+  isDeleted Boolean  @default(false) @map("is_deleted")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  topic   ForumTopic  @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  author  User        @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parent  ForumPost?  @relation("ForumPostReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies ForumPost[] @relation("ForumPostReplies")
+
+  @@index([topicId])
+  @@index([authorId])
+  @@index([parentId])
+  @@map("forum_posts")
+}
+
+model Gallery {
+  id           String        @id @default(uuid()) @db.Uuid
+  uploaderId   String?       @map("uploader_id") @db.Uuid
+  title        String        @db.VarChar(160)
+  description  String?       @db.VarChar(512)
+  imageUrl     String        @map("image_url") @db.VarChar(512)
+  thumbnailUrl String?       @map("thumbnail_url") @db.VarChar(512)
+  type         String        @default("image") @db.VarChar(16) // image | video | clip
+  status       ContentStatus @default(PUBLISHED)
+  viewCount    Int           @default(0) @map("view_count")
+  likeCount    Int           @default(0) @map("like_count")
+  tags         String[]      @default([])
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  uploader User? @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+
+  @@index([uploaderId])
+  @@index([status])
+  @@map("gallery")
+}
+
+model Event {
+  id              String      @id @default(uuid()) @db.Uuid
+  slug            String      @unique @db.VarChar(160)
+  title           String      @db.VarChar(200)
+  description     String?     @db.Text
+  bannerUrl       String?     @map("banner_url") @db.VarChar(512)
+  organizerId     String?     @map("organizer_id") @db.Uuid
+  status          EventStatus @default(SCHEDULED)
+  location        String?     @db.VarChar(128) // server / map / external
+  maxParticipants Int?        @map("max_participants")
+  prizePool       BigInt      @default(0) @map("prize_pool") // coins
+  startsAt        DateTime    @map("starts_at")
+  endsAt          DateTime?   @map("ends_at")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+
+  organizer User? @relation("EventOrganizer", fields: [organizerId], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@index([organizerId])
+  @@index([startsAt])
+  @@map("events")
+}
+
+// =============================================================================
+// MODERATION & SYSTEM: NOTIFICATIONS, REPORTS, BANS, SERVER STATUS, AI
+// =============================================================================
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  type      NotificationType
+  title     String           @db.VarChar(160)
+  message   String           @db.VarChar(1024)
+  linkUrl   String?          @map("link_url") @db.VarChar(512)
+  metadata  Json?
+  isRead    Boolean          @default(false) @map("is_read")
+  readAt    DateTime?        @map("read_at")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, isRead])
+  @@index([type])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model Report {
+  id             String       @id @default(uuid()) @db.Uuid
+  reporterId     String       @map("reporter_id") @db.Uuid
+  reportedUserId String?      @map("reported_user_id") @db.Uuid
+  reason         ReportReason
+  status         ReportStatus @default(OPEN)
+  targetType     String       @map("target_type") @db.VarChar(32) // user, comment, post, match
+  targetId       String?      @map("target_id") @db.Uuid
+  description    String       @db.VarChar(2048)
+  evidenceUrls   String[]     @default([]) @map("evidence_urls")
+  handledById    String?      @map("handled_by_id") @db.Uuid
+  resolution     String?      @db.VarChar(1024)
+  resolvedAt     DateTime?    @map("resolved_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  reporter     User  @relation("Reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reportedUser User? @relation("ReportedUser", fields: [reportedUserId], references: [id], onDelete: SetNull)
+
+  @@index([reporterId])
+  @@index([reportedUserId])
+  @@index([status])
+  @@index([reason])
+  @@map("reports")
+}
+
+model Ban {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String?   @map("user_id") @db.Uuid
+  playerId    String?   @map("player_id") @db.Uuid
+  issuedById  String?   @map("issued_by_id") @db.Uuid
+  type        BanType   @default(GAME)
+  status      BanStatus @default(ACTIVE)
+  reason      String    @db.VarChar(512)
+  evidenceUrl String?   @map("evidence_url") @db.VarChar(512)
+  isPermanent Boolean   @default(false) @map("is_permanent")
+  startsAt    DateTime  @default(now()) @map("starts_at")
+  expiresAt   DateTime? @map("expires_at")
+  revokedAt   DateTime? @map("revoked_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  user     User?   @relation("BannedUser", fields: [userId], references: [id], onDelete: Cascade)
+  player   Player? @relation("BannedPlayer", fields: [playerId], references: [id], onDelete: Cascade)
+  issuedBy User?   @relation("BanIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([playerId])
+  @@index([status])
+  @@index([type])
+  @@map("bans")
+}
+
+model ServerStatus {
+  id             String      @id @default(uuid()) @db.Uuid
+  name           String      @db.VarChar(96)
+  ipAddress      String      @map("ip_address") @db.VarChar(45)
+  port           Int
+  region         String      @db.VarChar(32)
+  mapName        String?     @map("map_name") @db.VarChar(48)
+  gameMode       MatchMode?  @map("game_mode")
+  state          ServerState @default(OFFLINE)
+  currentPlayers Int         @default(0) @map("current_players")
+  maxPlayers     Int         @default(10) @map("max_players")
+  tickRate       Int         @default(64) @map("tick_rate")
+  isVipOnly      Boolean     @default(false) @map("is_vip_only")
+  lastHeartbeat  DateTime?   @map("last_heartbeat")
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  matches MatchHistory[]
+
+  @@unique([ipAddress, port])
+  @@index([state])
+  @@index([region])
+  @@map("server_status")
+}
+
+model AiAnalysis {
+  id          String           @id @default(uuid()) @db.Uuid
+  type        AiAnalysisType
+  status      AiAnalysisStatus @default(QUEUED)
+  playerId    String?          @map("player_id") @db.Uuid
+  matchId     String?          @map("match_id") @db.Uuid
+  model       String?          @db.VarChar(64) // analysis engine/model id
+  confidence  Decimal?         @db.Decimal(5, 2) // 0..100
+  flagged     Boolean          @default(false)
+  summary     String?          @db.VarChar(2048)
+  result      Json? // structured findings
+  createdAt   DateTime         @default(now()) @map("created_at")
+  completedAt DateTime?        @map("completed_at")
+
+  player Player?       @relation(fields: [playerId], references: [id], onDelete: SetNull)
+  match  MatchHistory? @relation(fields: [matchId], references: [id], onDelete: SetNull)
+
+  @@index([type])
+  @@index([status])
+  @@index([playerId])
+  @@index([matchId])
+  @@index([flagged])
+  @@map("ai_analysis")
+}
